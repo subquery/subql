@@ -256,7 +256,7 @@ export function generateAdvancedQueryOptions(flags: DeploymentFlagsInterface): Q
 export async function executeProjectDeployment(
   data: ProjectDeploymentInterface
 ): Promise<DeploymentDataType | undefined> {
-  // This should not happe, the commands that call this should set the query version
+  // This should not happen, the commands that call this should set the query version
   if (!data.flags.queryVersion) {
     throw new Error('Query version is required');
   }

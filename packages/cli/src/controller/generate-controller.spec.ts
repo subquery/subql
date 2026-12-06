@@ -748,7 +748,7 @@ describe('CLI codegen:generate', () => {
       "{key: {key: 'value1'}}",
       "{key: {key: 'value1'}}",
     ]);
-    // nested arrarys and objects
+    // nested arrays and objects
     expect(
       splitArrayString(
         `[ "{key: {key: ['value1']}}", "{key: {key: 'value1'}}",  "{key: [{key: 'value1'}, {key: 'value1'}]}"]`
