@@ -70,7 +70,7 @@ type ArgsFromSchema<Shape extends Record<string, ZodTypeAny>> = {
 
 type UnwrapInfo = {type: ZodTypeAny; default: any; array: boolean; optional: boolean};
 
-// Unrwap recursive type information to get the primitive and other information
+// Unwrap recursive type information to get the primitive and other information
 function unwrap(
   def: ZodTypeAny,
   unwrapInfo: UnwrapInfo = {type: def, default: undefined, array: false, optional: false}
@@ -449,7 +449,7 @@ export function withStructuredResponse<I, O>(
 
 export type MCPToolOptions = {
   /**
-   * Whether or not the client supports elicitaion and the user can be prompted for more information
+   * Whether or not the client supports elicitation and the user can be prompted for more information
    */
   supportsElicitation?: boolean;
 };

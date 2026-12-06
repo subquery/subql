@@ -110,7 +110,7 @@ export class BlockDispatcher<B, DS extends BaseDataSource>
 
   @Interval(10000)
   queueStats(stat: 'size' | 'freeSpace' = 'freeSpace'): void {
-    // NOTE: If the free space of the process queue is low it means that processing is the limiting factor. If it is large then fetching blocks is the limitng factor.
+    // NOTE: If the free space of the process queue is low it means that processing is the limiting factor. If it is large then fetching blocks is the limiting factor.
     logger.debug(
       `QUEUE INFO ${stat}: Block numbers: ${this.queue[stat]}, fetch: ${this.fetchQueue[stat]}, process: ${this.processQueue[stat]}`
     );
@@ -130,7 +130,7 @@ export class BlockDispatcher<B, DS extends BaseDataSource>
           continue;
         }
         const blockOrNum = this.queue.take();
-        // This shouldn't happen but if it does it whould get caught above
+        // This shouldn't happen but if it does it would get caught above
         if (!blockOrNum) {
           continue;
         }
