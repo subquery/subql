@@ -97,6 +97,10 @@ For more detail on the specific network implementations please see their respect
 
 * [`@subql/query-subgraph`](https://github.com/subquery/query-subgraph/) - A Subgraph compatible query service for SubQuery projects.
 
+## Related Web3 MCP tools
+
+- [DeFiLlama TVL and Stablecoins MCP](https://mcpstamp.com/free-servers/defillama-tvl-stablecoins-mcp/) - Free zero-key MCP server for querying protocol TVL, chain metrics, and stablecoin circulation from DeFiLlama.
+
 ## Support
 
 We have a vibrant community of developers and users who are always ready to help. If you have any questions, issues, or need assistance, please reach out to us through the following channels:
