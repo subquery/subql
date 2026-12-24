@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ordering by a column of a related entity failing, or using an old version of it, with historical enabled (#XXXX)
 - Ordering by the sum, minimum, maximum or average of a number comparing it as text (#XXXX)
 - `groupedAggregates` failing when grouped by a column with null values. The items of `keys` are now nullable (#XXXX)
+- Cursor pagination skipping the rows with a null in the column they are ordered by (#XXXX)
+- Cursor pagination repeating or skipping rows when ordered by a number that a JS number can't hold, or by a JSON column (#XXXX)
+- `last` returning the wrong rows when used with `orderByNull` (#XXXX)
 
 ## [2.25.0] - 2025-11-05
 ### Changed

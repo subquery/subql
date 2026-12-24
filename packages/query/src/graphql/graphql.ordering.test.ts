@@ -50,6 +50,7 @@ describe('Ordering, paging and grouping of historical entities', () => {
         id text NOT NULL,
         asset_id text NOT NULL,
         rank numeric,
+        data jsonb,
         _block_range int8range NOT NULL
       );
       CREATE TABLE ${dbSchema}.holdings (
@@ -58,6 +59,7 @@ describe('Ordering, paging and grouping of historical entities', () => {
         holder_id text NOT NULL,
         portfolio text,
         amount numeric NOT NULL,
+        price numeric NOT NULL,
         ratio double precision NOT NULL,
         _block_range int8range NOT NULL
       );
@@ -69,11 +71,14 @@ describe('Ordering, paging and grouping of historical entities', () => {
       -- a1 is renamed at block 50
       INSERT INTO ${dbSchema}.assets (id, name, _block_range) VALUES
         ('a1', 'Zebra', '[1,50)'), ('a1', 'Apple', '[50,)'), ('a2', 'Mango', '[1,)'), ('a3', 'Pear', '[1,)');
-      INSERT INTO ${dbSchema}.holders (id, asset_id, rank, _block_range) VALUES
-        ('h1', 'a1', 2, '[1,)'), ('h2', 'a2', NULL, '[1,)'), ('h3', 'a3', 1, '[1,)'),
-        ('h4', 'a3', NULL, '[1,)'), ('h5', 'a3', 2, '[1,)');
-      INSERT INTO ${dbSchema}.holdings (id, holder_id, portfolio, amount, ratio, _block_range) VALUES
-        ('p1', 'h1', 'x', 9, 9, '[1,)'), ('p2', 'h2', NULL, 10, 10, '[1,)'), ('p3', 'h3', 'x', 100, 'Infinity', '[1,)');
+      INSERT INTO ${dbSchema}.holders (id, asset_id, rank, data, _block_range) VALUES
+        ('h1', 'a1', 2, 'null', '[1,)'), ('h2', 'a2', NULL, NULL, '[1,)'), ('h3', 'a3', 1, '"x"', '[1,)'),
+        ('h4', 'a3', NULL, '[1]', '[1,)'), ('h5', 'a3', 2, '{"a": 1}', '[1,)');
+      -- a JS number can't hold any of the prices
+      INSERT INTO ${dbSchema}.holdings (id, holder_id, portfolio, amount, price, ratio, _block_range) VALUES
+        ('p1', 'h1', 'x', 9, 36.6666666666666667, 9, '[1,)'),
+        ('p2', 'h2', NULL, 10, 9007199254740993, 10, '[1,)'),
+        ('p3', 'h3', 'x', 100, 9007199254740995, 'Infinity', '[1,)');
     `);
 
     const builder = await getPostGraphileBuilder(pool, [dbSchema], {
@@ -142,5 +147,72 @@ describe('Ordering, paging and grouping of historical entities', () => {
         {keys: [null], sum: {amount: '10'}},
       ])
     );
+  });
+
+  describe('paging', () => {
+    const page = async (args: string) => {
+      const {holders} = await query(
+        `{ holders(${args}) { nodes { id } pageInfo { startCursor endCursor hasNextPage hasPreviousPage } } }`
+      );
+      return holders;
+    };
+
+    const orders = [
+      // A column that can be null
+      'RANK',
+      // A column with both a JSON null and a null
+      'DATA',
+      // Numbers that a JS number can't hold. For a holder with no holdings the average is null and the sum is 0
+      'HOLDINGS_AVERAGE_PRICE',
+      'HOLDINGS_SUM_PRICE',
+    ].flatMap((column) =>
+      ['ASC', 'DESC'].flatMap((direction) =>
+        ['', ', orderByNull: NULLS_FIRST', ', orderByNull: NULLS_LAST'].map(
+          (nulls) => `orderBy: [${column}_${direction}, ID_ASC]${nulls}`
+        )
+      )
+    );
+
+    it.each(orders)('reads every row once, forwards, with %s', async (order) => {
+      const all = ids(await page(order));
+      expect(all).toHaveLength(5);
+
+      const read: string[] = [];
+      let more = true;
+      for (let after = ''; more && read.length <= all.length; ) {
+        const result = await page(`first: 1, ${order}${after}`);
+        read.push(...ids(result));
+        more = result.pageInfo.hasNextPage;
+        after = `, after: "${result.pageInfo.endCursor}"`;
+      }
+      expect(read).toEqual(all);
+    });
+
+    it.each(orders)('reads every row once, backwards, with %s', async (order) => {
+      const all = ids(await page(order));
+
+      const read: string[] = [];
+      let more = true;
+      for (let before = ''; more && read.length <= all.length; ) {
+        const result = await page(`last: 1, ${order}${before}`);
+        read.unshift(...ids(result));
+        more = result.pageInfo.hasPreviousPage;
+        before = `, before: "${result.pageInfo.startCursor}"`;
+      }
+      expect(read).toEqual(all);
+    });
+
+    it.each(orders)('reads the rows on each side of a cursor with %s', async (order) => {
+      const all = ids(await page(order));
+
+      for (let i = 0; i < all.length; i++) {
+        const {pageInfo} = await page(`first: 1, offset: ${i}, ${order}`);
+        const cursor = pageInfo.endCursor;
+        expect(ids(await page(`${order}, before: "${cursor}"`))).toEqual(all.slice(0, i));
+        expect(ids(await page(`${order}, after: "${cursor}"`))).toEqual(all.slice(i + 1));
+        expect(ids(await page(`last: 2, ${order}, before: "${cursor}"`))).toEqual(all.slice(Math.max(0, i - 2), i));
+        expect(ids(await page(`last: 2, ${order}, after: "${cursor}"`))).toEqual(all.slice(i + 1).slice(-2));
+      }
+    });
   });
 });
