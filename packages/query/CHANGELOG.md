@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The docker image uses `node:26-alpine` instead of `node:lts-alpine`, and installs yarn itself because the Node 26 image no longer includes it (#3055)
 ### Fixed
 - Ordering by a column of a related entity failing, or using an old version of it, with historical enabled (#XXXX)
+- Ordering by the sum, minimum, maximum or average of a number comparing it as text (#XXXX)
 
 ## [2.25.0] - 2025-11-05
 ### Changed

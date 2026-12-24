@@ -3,7 +3,9 @@
 
 /* WARNING
  * This is a fork of https://github.com/graphile/pg-aggregates/blob/c8dd0f951663d5dacde21da26f3b94b62dc296c5/src/OrderByAggregatesPlugin.ts
- * The only modification is to filter out `_id` and `_block_height` attributes to fix a naming conflict
+ * The modifications are:
+ * - to filter out `_id` and `_block_height` attributes to fix a naming conflict
+ * - to order by the aggregate before `PgAggregateSpecsPlugin` casts it to text
  */
 
 import {AggregateSpec} from '@graphile/pg-aggregates/dist/interfaces';
@@ -33,7 +35,8 @@ const OrderByAggregatesPlugin: Plugin = (builder) => {
       pgOmit: omit,
       pgSql: sql,
     } = build;
-    const pgAggregateSpecs: AggregateSpec[] = build.pgAggregateSpecs;
+    const pgAggregateSpecs: (AggregateSpec & {sqlOrderByWrap?: AggregateSpec['sqlAggregateWrap']})[] =
+      build.pgAggregateSpecs;
     const {
       scope: {isPgRowSortEnum},
     } = context;
@@ -129,7 +132,9 @@ const OrderByAggregatesPlugin: Plugin = (builder) => {
               ({queryBuilder}) => {
                 const conditions = buildConditions(queryBuilder);
 
-                return sql.fragment`(select ${spec.sqlAggregateWrap(
+                const aggregateWrap = spec.sqlOrderByWrap ?? spec.sqlAggregateWrap;
+
+                return sql.fragment`(select ${aggregateWrap(
                   sql.fragment`${tableAlias}.${sql.identifier(attr.name)}`
                 )} from ${sql.identifier(table.namespaceName, table.name)} ${tableAlias} where (${sql.join(
                   conditions,

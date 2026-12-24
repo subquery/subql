@@ -58,6 +58,7 @@ describe('Ordering, paging and grouping of historical entities', () => {
         holder_id text NOT NULL,
         portfolio text,
         amount numeric NOT NULL,
+        ratio double precision NOT NULL,
         _block_range int8range NOT NULL
       );
       COMMENT ON TABLE ${dbSchema}.holders IS
@@ -71,8 +72,8 @@ describe('Ordering, paging and grouping of historical entities', () => {
       INSERT INTO ${dbSchema}.holders (id, asset_id, rank, _block_range) VALUES
         ('h1', 'a1', 2, '[1,)'), ('h2', 'a2', NULL, '[1,)'), ('h3', 'a3', 1, '[1,)'),
         ('h4', 'a3', NULL, '[1,)'), ('h5', 'a3', 2, '[1,)');
-      INSERT INTO ${dbSchema}.holdings (id, holder_id, portfolio, amount, _block_range) VALUES
-        ('p1', 'h1', 'x', 9, '[1,)'), ('p2', 'h2', NULL, 10, '[1,)'), ('p3', 'h3', 'x', 100, '[1,)');
+      INSERT INTO ${dbSchema}.holdings (id, holder_id, portfolio, amount, ratio, _block_range) VALUES
+        ('p1', 'h1', 'x', 9, 9, '[1,)'), ('p2', 'h2', NULL, 10, 10, '[1,)'), ('p3', 'h3', 'x', 100, 'Infinity', '[1,)');
     `);
 
     const builder = await getPostGraphileBuilder(pool, [dbSchema], {
@@ -106,6 +107,29 @@ describe('Ordering, paging and grouping of historical entities', () => {
         `{ assets(blockHeight: "10", orderBy: ID_ASC) { nodes { holders(orderBy: ${order}) { nodes { id } } } } }`
       );
       expect(assets.nodes.map((asset: any) => ids(asset.holders))).toEqual([['h1'], ['h2'], ['h3', 'h4', 'h5']]);
+    });
+  });
+
+  describe('by an aggregate of related entities', () => {
+    it.each(['SUM', 'MIN', 'MAX', 'AVERAGE'])('compares %s of a number as a number', async (aggregate) => {
+      const {holders} = await query(
+        `{ holders(filter: {holdingsExist: true}, orderBy: HOLDINGS_${aggregate}_AMOUNT_ASC) { nodes { id } } }`
+      );
+      expect(ids(holders)).toEqual(['h1', 'h2', 'h3']);
+    });
+
+    it('orders by the sum of a column with an infinite value', async () => {
+      const {holders} = await query(
+        `{ holders(filter: {holdingsExist: true}, orderBy: HOLDINGS_SUM_RATIO_DESC) { nodes { id } } }`
+      );
+      expect(ids(holders)).toEqual(['h3', 'h2', 'h1']);
+    });
+
+    it('still orders by the minimum of a column that is not a number', async () => {
+      const {holders} = await query(
+        `{ holders(filter: {holdingsExist: true}, orderBy: HOLDINGS_MIN_ID_DESC) { nodes { id } } }`
+      );
+      expect(ids(holders)).toEqual(['h3', 'h2', 'h1']);
     });
   });
 });
