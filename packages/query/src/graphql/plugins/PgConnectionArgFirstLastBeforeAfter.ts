@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0
 
 // overwrite the official plugin: https://github.com/graphile/graphile-engine/blob/v4/packages/graphile-build-pg/src/plugins/PgConnectionArgFirstLastBeforeAfter.js
-// to support max record rewrite, which to prevent the db performance issue.
+// to support max record rewrite, which to prevent the db performance issue,
+// and to page over every value a column can have, see `cursorCondition.ts`.
 
 import {QueryBuilder} from '@subql/x-graphile-build-pg';
 import {argv} from '../../yargs';
+import {addCursorCondition, selectCursorAsText} from './cursorCondition';
 
 const base64Decode = (str) => Buffer.from(String(str), 'base64').toString('utf8');
 
@@ -35,7 +37,7 @@ export default (builder) => {
       }
       const Cursor = getTypeByName('Cursor');
 
-      addArgDataGenerator(function connectionFirstLastBeforeAfter({after, before, first, last, offset}) {
+      addArgDataGenerator(function connectionFirstLastBeforeAfter({after, before, first, last, offset, orderBy}) {
         return {
           pgQuery: (queryBuilder: QueryBuilder) => {
             if (!first && !last && !unsafe) {
@@ -49,6 +51,7 @@ export default (builder) => {
               queryBuilder.offset(offset);
             }
             if (isPgFieldConnection) {
+              selectCursorAsText(queryBuilder, build.pgSql, orderBy);
               if (after) {
                 addCursorConstraint(after, true);
               }
@@ -70,7 +73,7 @@ export default (builder) => {
             function addCursorConstraint(cursor, isAfter) {
               try {
                 const cursorValues = JSON.parse(base64Decode(cursor));
-                return queryBuilder.addCursorCondition(cursorValues, isAfter);
+                return addCursorCondition(queryBuilder, build.pgSql, cursorValues, isAfter, {last, orderBy});
               } catch (e) {
                 throw new Error('Invalid cursor, please enter a cursor from a previous request, or null.');
               }

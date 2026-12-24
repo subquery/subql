@@ -4957,13 +4957,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@graphile-contrib/pg-order-by-related@npm:^1.0.0":
-  version: 1.0.0
-  resolution: "@graphile-contrib/pg-order-by-related@npm:1.0.0"
-  checksum: 10/7c05951989a3a28917cdad8f90d748d1af4123f3db4b60a206a15c9bf9bd2ba00fb2002f2b88ca314952837ee7b680bcd877ed153bf02480fdd5e2a511610370
-  languageName: node
-  linkType: hard
-
 "@graphile-contrib/pg-simplify-inflector@npm:^6.1.0":
   version: 6.1.0
   resolution: "@graphile-contrib/pg-simplify-inflector@npm:6.1.0"
@@ -10298,7 +10291,6 @@ __metadata:
   resolution: "@subql/query@workspace:packages/query"
   dependencies:
     "@graphile-contrib/pg-many-to-many": "npm:^1.0.2"
-    "@graphile-contrib/pg-order-by-related": "npm:^1.0.0"
     "@graphile-contrib/pg-simplify-inflector": "npm:^6.1.0"
     "@graphile/pg-aggregates": "npm:^0.1.1"
     "@graphile/pg-pubsub": "npm:^4.13.0"

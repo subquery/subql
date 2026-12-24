@@ -30,6 +30,7 @@ const AggregateSpecsPlugin = (builder) => {
         return [targetType, null];
       };
     };
+    // `sqlOrderByWrap` is for the specs whose result is cast to text, as text sorts 9 above 10
     const pgAggregateSpecs = [
       {
         id: 'sum',
@@ -39,6 +40,7 @@ const AggregateSpecsPlugin = (builder) => {
         // I've wrapped it in `coalesce` so that it cannot be null
         // Subql fix: The ::text cast is to ensure that the result is a string, which is
         sqlAggregateWrap: (sqlFrag) => sql.fragment`coalesce(sum(${sqlFrag}), 0)::text`,
+        sqlOrderByWrap: (sqlFrag) => sql.fragment`coalesce(sum(${sqlFrag}), 0)`,
         isNonNull: true,
         // A SUM(...) often ends up significantly larger than any individual
         // value; see
@@ -72,6 +74,7 @@ const AggregateSpecsPlugin = (builder) => {
         isSuitableType: isNumberLike,
         // Subql fix: The ::text cast is to ensure that the result is a string, which is
         sqlAggregateWrap: (sqlFrag) => sql.fragment`min(${sqlFrag})::text`,
+        sqlOrderByWrap: (sqlFrag) => sql.fragment`min(${sqlFrag})`,
       },
       {
         id: 'max',
@@ -80,6 +83,7 @@ const AggregateSpecsPlugin = (builder) => {
         isSuitableType: isNumberLike,
         // Subql fix: The ::text cast is to ensure that the result is a string, which is
         sqlAggregateWrap: (sqlFrag) => sql.fragment`max(${sqlFrag})::text`,
+        sqlOrderByWrap: (sqlFrag) => sql.fragment`max(${sqlFrag})`,
       },
       {
         id: 'average',
@@ -88,6 +92,7 @@ const AggregateSpecsPlugin = (builder) => {
         isSuitableType: isNumberLike,
         // Subql fix: The ::text cast is to ensure that the result is a string, which is
         sqlAggregateWrap: (sqlFrag) => sql.fragment`avg(${sqlFrag})::text`,
+        sqlOrderByWrap: (sqlFrag) => sql.fragment`avg(${sqlFrag})`,
         // An AVG(...) ends up more precise than any individual value; see
         // https://www.postgresql.org/docs/current/functions-aggregate.html for
         // how the avg aggregate changes result type.

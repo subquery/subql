@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Changed
 - The docker image uses `node:26-alpine` instead of `node:lts-alpine`, and installs yarn itself because the Node 26 image no longer includes it (#3055)
+### Fixed
+- Ordering by a column of a related entity failing, or using an old version of it, with historical enabled (#3059)
+- Ordering by the sum, minimum, maximum or average of a number comparing it as text (#3059)
+- `groupedAggregates` failing when grouped by a column with null values. The items of `keys` are now nullable (#3059)
+- Cursor pagination skipping the rows with a null in the column they are ordered by (#3059)
+- Cursor pagination repeating or skipping rows when ordered by a number that a JS number can't hold, or by a JSON column (#3059)
+- `last` returning the wrong rows when used with `orderByNull` (#3059)
 
 ## [2.25.0] - 2025-11-05
 ### Changed
