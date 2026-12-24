@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Ordering by a column of a related entity failing, or using an old version of it, with historical enabled (#XXXX)
 - Ordering by the sum, minimum, maximum or average of a number comparing it as text (#XXXX)
+- `groupedAggregates` failing when grouped by a column with null values. The items of `keys` are now nullable (#XXXX)
 
 ## [2.25.0] - 2025-11-05
 ### Changed

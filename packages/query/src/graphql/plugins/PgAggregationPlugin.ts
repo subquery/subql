@@ -34,12 +34,24 @@ const AggregateSpecsPluginSafe: Plugin = (builder) => {
   });
 };
 
+// The key of a group is null for the rows with no value in that column, but the official plugin has it as non-null
+const NullableGroupKeysPlugin: Plugin = (builder) => {
+  builder.hook('GraphQLObjectType:fields', (fields, build, context) => {
+    if (!context.scope.isPgAggregateContainerType || !fields.keys) {
+      return fields;
+    }
+    const {GraphQLList, GraphQLString} = build.graphql;
+    return {...fields, keys: {...fields.keys, type: new GraphQLList(GraphQLString)}};
+  });
+};
+
 const plugins = [
   InflectionPlugin,
   AddGroupByAggregateEnumsPlugin,
   AddGroupByAggregateEnumValuesForColumnsPlugin,
   AddHavingAggregateTypesPlugin,
   AddAggregateTypesPlugin,
+  NullableGroupKeysPlugin,
   AddConnectionAggregatesPlugin,
   AddConnectionGroupedAggregatesPlugin,
   OrderByAggregatesPlugin,

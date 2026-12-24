@@ -132,4 +132,15 @@ describe('Ordering, paging and grouping of historical entities', () => {
       expect(ids(holders)).toEqual(['h3', 'h2', 'h1']);
     });
   });
+
+  it('groups by a column that can be null', async () => {
+    const {holdings} = await query(`{ holdings { groupedAggregates(groupBy: PORTFOLIO) { keys sum { amount } } } }`);
+    expect(holdings.groupedAggregates).toHaveLength(2);
+    expect(holdings.groupedAggregates).toEqual(
+      expect.arrayContaining([
+        {keys: ['x'], sum: {amount: '109'}},
+        {keys: [null], sum: {amount: '10'}},
+      ])
+    );
+  });
 });
