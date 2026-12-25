@@ -208,12 +208,13 @@ describe('ConnectionPoolService.readHead', () => {
     expect(await state.getFieldValue(backup, 'failureCount')).toBe(0);
   });
 
-  it('can suspend a primary again after its first timeout expires', async () => {
+  it('returns to the recovered primary during head-only polling and can suspend it again', async () => {
     jest.useFakeTimers();
     await pool.addToConnections(connection(backup), backup);
     await expect(pool.readHead(() => Promise.reject(timeout))).rejects.toBe(timeout);
     jest.advanceTimersByTime(10000);
-    await pool.handleConnectionStateChange();
+    expect(await state.getFieldValue(primary, 'rateLimited')).toBe(false);
+    await expect(pool.readHead((client) => Promise.resolve(client))).resolves.toBe(backup);
     expect(pool.api.unsafeApi).toBe(primary);
     await expect(pool.readHead(() => Promise.reject(timeout))).rejects.toBe(timeout);
     expect(pool.api.unsafeApi).toBe(backup);
@@ -242,6 +243,61 @@ describe('ConnectionPoolService.readHead', () => {
     });
     await expect(pending).rejects.toBe(timeout);
     expect(pool.api.unsafeApi).not.toBe(primary);
+  });
+
+  it('preserves each read outcome when selection or timeout reporting fails', async () => {
+    const read = jest.fn().mockResolvedValueOnce(42).mockRejectedValueOnce(timeout);
+    jest.spyOn(state, 'getNextConnectedEndpoint').mockRejectedValueOnce(new Error('selection failed'));
+    jest.spyOn(state, 'handleBatchApiError').mockRejectedValueOnce(new Error('reporting failed'));
+
+    await expect(pool.readHead(read)).resolves.toBe(42);
+    await expect(pool.readHead(read)).rejects.toBe(timeout);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves a rate limit received during timeout backoff without penalizing the peer twice', async () => {
+    jest.useFakeTimers();
+    await pool.addToConnections(connection(backup), backup);
+    await state.handleBatchApiError([
+      {endpoint: primary, errorType: ApiErrorType.Timeout},
+      {endpoint: primary, errorType: ApiErrorType.RateLimit},
+    ]);
+    jest.advanceTimersByTime(10000);
+    expect(await state.getFieldValue(primary, 'backoffDelay')).toBe(0);
+    expect(await state.getFieldValue(primary, 'failureCount')).toBe(1);
+    expect(await state.getFieldValue(primary, 'rateLimited')).toBe(true);
+  });
+
+  it('does not leave a recovery timer when removal overlaps timeout reporting', async () => {
+    jest.useFakeTimers();
+    await pool.addToConnections(connection(backup), backup);
+    const report = state.handleApiError(primary, ApiErrorType.Timeout);
+    await state.removeFromConnections(primary);
+    await report;
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('cancels pending recovery when an endpoint is removed', async () => {
+    jest.useFakeTimers();
+    await pool.addToConnections(connection(backup), backup);
+    await state.handleApiError(primary, ApiErrorType.Timeout);
+    await state.removeFromConnections(primary);
+    expect(jest.getTimerCount()).toBe(0);
+    jest.advanceTimersByTime(10000);
+    expect(await state.getNextConnectedEndpoint()).toBe(backup);
+  });
+
+  it('does not let an old timer end a new suspension on a replacement connection', async () => {
+    jest.useFakeTimers();
+    await pool.addToConnections(connection(backup), backup);
+    await state.handleApiError(primary, ApiErrorType.Timeout);
+    jest.advanceTimersByTime(5000);
+    await pool.addToConnections(connection(primary), primary);
+    await state.handleApiError(primary, ApiErrorType.Timeout);
+    jest.advanceTimersByTime(5000);
+    expect(await state.getNextConnectedEndpoint()).toBe(backup);
+    jest.advanceTimersByTime(5000);
+    expect(await state.getNextConnectedEndpoint()).toBe(primary);
   });
 
   it('can select a recovered peer after repeated timeouts exhaust its score', async () => {

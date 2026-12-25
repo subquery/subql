@@ -23,6 +23,7 @@ export interface ConnectionPoolItem<T> {
   backoffDelay: number;
   failureCount: number;
   rateLimited: boolean;
+  timeoutOnly?: boolean;
   failed: boolean;
   lastRequestTime: number;
   connected: boolean;
@@ -77,6 +78,7 @@ export class ConnectionPoolStateManager<T extends IApiConnectionSpecific<any, an
       connected: true,
       lastRequestTime: 0,
     };
+    this.cancelRecovery(this.pool[endpoint]);
     this.pool[endpoint] = poolItem;
 
     if (primary) {
@@ -194,19 +196,20 @@ export class ConnectionPoolStateManager<T extends IApiConnectionSpecific<any, an
   }
 
   //eslint-disable-next-line @typescript-eslint/require-await
-  async setRecoverTimeout(endpoint: string, delay: number, clearRateLimit = false): Promise<void> {
-    // Make sure there is no existing timeout
-    await this.clearTimeout(endpoint);
+  async setRecoverTimeout(endpoint: string, delay: number): Promise<void> {
+    const item = this.pool[endpoint];
+    if (!item) return;
+    this.cancelRecovery(item);
 
-    this.pool[endpoint].timeoutId = setTimeout(() => {
-      this.pool[endpoint].backoffDelay = 0; // Reset backoff delay only if there are no consecutive errors
-      // A timeout uses the rate-limited fallback while suspended. After
-      // recovery it must be possible to suspend this endpoint again.
-      if (clearRateLimit) {
-        this.pool[endpoint].rateLimited = false;
+    item.timeoutId = setTimeout(() => {
+      if (this.pool[endpoint] !== item) return;
+      item.backoffDelay = 0;
+      if (item.timeoutOnly) {
+        item.rateLimited = false;
+        item.timeoutOnly = false;
       }
-      this.pool[endpoint].failed = false;
-      this.pool[endpoint].timeoutId = undefined; // Clear the timeout ID
+      item.failed = false;
+      item.timeoutId = undefined;
 
       const suspendedEndpoints = Object.keys(this.pool).filter((endpoint) => this.pool[endpoint].backoffDelay !== 0);
 
@@ -216,16 +219,21 @@ export class ConnectionPoolStateManager<T extends IApiConnectionSpecific<any, an
     }, delay);
   }
 
-  //eslint-disable-next-line @typescript-eslint/require-await
-  async clearTimeout(endpoint: string): Promise<void> {
-    if (this.pool[endpoint].timeoutId) {
-      clearTimeout(this.pool[endpoint].timeoutId);
-      this.pool[endpoint].timeoutId = undefined;
+  private cancelRecovery(item?: ConnectionPoolItem<T>): void {
+    if (item?.timeoutId) {
+      clearTimeout(item.timeoutId);
+      item.timeoutId = undefined;
     }
   }
 
   //eslint-disable-next-line @typescript-eslint/require-await
+  async clearTimeout(endpoint: string): Promise<void> {
+    this.cancelRecovery(this.pool[endpoint]);
+  }
+
+  //eslint-disable-next-line @typescript-eslint/require-await
   async removeFromConnections(endpoint: string): Promise<void> {
+    this.cancelRecovery(this.pool[endpoint]);
     delete this.pool[endpoint];
     if (Object.keys(this.pool).length === 0) {
       // Cannot throw here because it would be off stack
@@ -247,33 +255,36 @@ export class ConnectionPoolStateManager<T extends IApiConnectionSpecific<any, an
     if (!item || Object.keys(this.pool).length === 1 || item.failed) {
       return;
     }
-    // A real rate limit persists after backoff, but a subsequent timeout
-    // must still switch the endpoint. Ignore overlapping reports during backoff.
+    // Keep a real throttle even when the report arrives during timeout
+    // backoff. It should not add a second penalty or restart the timer.
+    if (errorType === ApiErrorType.RateLimit) {
+      item.timeoutOnly = false;
+    }
     if (item.rateLimited && (item.backoffDelay !== 0 || errorType !== ApiErrorType.Timeout)) {
       return;
     }
-    const clearRateLimit = errorType === ApiErrorType.Timeout && !item.rateLimited;
+    item.timeoutOnly = errorType === ApiErrorType.Timeout && !item.rateLimited;
     const adjustment = errorTypeToScoreAdjustment[errorType] || errorTypeToScoreAdjustment.default;
-    this.pool[endpoint].performanceScore += adjustment;
-    this.pool[endpoint].failureCount++;
+    item.performanceScore += adjustment;
+    item.failureCount++;
 
     switch (errorType) {
       case ApiErrorType.Connection: {
-        if (this.pool[endpoint].connected) {
+        if (item.connected) {
           // The connected status does not provide service. handleApiDisconnects() will be called to handle this.
-          this.pool[endpoint].connected = false;
+          item.connected = false;
         }
         return;
       }
       case ApiErrorType.Timeout:
       case ApiErrorType.RateLimit: {
         // The “rateLimited” status will be selected when no endpoints are available, so we should avoid setting a large delay.
-        this.pool[endpoint].rateLimited = true;
+        item.rateLimited = true;
         break;
       }
       case ApiErrorType.Default: {
         // The “failed” status does not provide service.
-        this.pool[endpoint].failed = true;
+        item.failed = true;
         break;
       }
       default: {
@@ -281,15 +292,11 @@ export class ConnectionPoolStateManager<T extends IApiConnectionSpecific<any, an
       }
     }
 
-    const nextDelay = this.calculateNextDelay(this.pool[endpoint]);
-    this.pool[endpoint].backoffDelay = nextDelay;
-    await this.setRecoverTimeout(endpoint, nextDelay, clearRateLimit);
+    const nextDelay = this.calculateNextDelay(item);
+    item.backoffDelay = nextDelay;
+    await this.setRecoverTimeout(endpoint, nextDelay);
 
-    logger.warn(
-      `Endpoint ${this.pool[endpoint].endpoint} experienced an error (${errorType}). Suspending for ${
-        nextDelay / 1000
-      }s.`
-    );
+    logger.warn(`Endpoint ${item.endpoint} experienced an error (${errorType}). Suspending for ${nextDelay / 1000}s.`);
   }
 
   private calculateNextDelay(poolItem: ConnectionPoolItem<T>): number {

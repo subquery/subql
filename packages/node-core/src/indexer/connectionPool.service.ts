@@ -112,11 +112,22 @@ export class ConnectionPoolService<T extends IApiConnectionSpecific<any, any, an
     try {
       return await read(api.unsafeApi);
     } catch (error) {
-      if (error instanceof Error && api.handleError(error).errorType === ApiErrorType.Timeout) {
-        await this.poolStateManager.handleBatchApiError([{endpoint, errorType: ApiErrorType.Timeout}]);
-        await this.handleConnectionStateChange();
+      try {
+        if (error instanceof Error && api.handleError(error).errorType === ApiErrorType.Timeout) {
+          await this.poolStateManager.handleBatchApiError([{endpoint, errorType: ApiErrorType.Timeout}]);
+        }
+      } catch (reportError) {
+        logger.warn(reportError, 'Failed to report head read failure');
       }
       throw error;
+    } finally {
+      // Reconsider recovered peers even if head reads are the only traffic.
+      // Bookkeeping must never replace the result or error of the read.
+      try {
+        await this.updateNextConnectedApiIndex();
+      } catch (selectionError) {
+        logger.warn(selectionError, 'Failed to select endpoint after head read');
+      }
     }
   }
 
