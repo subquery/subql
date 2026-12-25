@@ -300,6 +300,25 @@ describe('ConnectionPoolService.readHead', () => {
     expect(await state.getNextConnectedEndpoint()).toBe(primary);
   });
 
+  it('keeps a worker on its local connection when the host primary recovers', async () => {
+    jest.useFakeTimers();
+    await pool.addToConnections(connection(backup), backup);
+    await expect(pool.readHead(() => Promise.reject(timeout))).rejects.toBe(timeout);
+
+    // This worker shares the host state but only has a client for the backup.
+    const worker = new ConnectionPoolService(config, state);
+    const fetchBlocks = jest.fn().mockResolvedValue([]);
+    await worker.addToConnections({...connection(backup), fetchBlocks}, backup);
+    expect(worker.api.unsafeApi).toBe(backup);
+
+    jest.advanceTimersByTime(10000);
+    await worker.api.fetchBlocks([10]);
+    await worker.api.fetchBlocks([11]);
+    expect(fetchBlocks.mock.calls).toEqual([[[10]], [[11]]]);
+    expect(await state.getNextConnectedEndpoint()).toBe(primary);
+    await worker.onApplicationShutdown();
+  });
+
   it('can select a recovered peer after repeated timeouts exhaust its score', async () => {
     jest.useFakeTimers();
     await pool.addToConnections(connection(backup), backup);

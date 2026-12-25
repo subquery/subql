@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Fixed
 - Allow chain adapters to report head polling timeouts immediately and select a healthy peer before the next poll, even when no block batches are being fetched (#3034).
+- Keep workers on locally connected endpoints when the primary recovers on the host.
 
 ## [19.4.0] - 2026-10-29
 ### Fixed

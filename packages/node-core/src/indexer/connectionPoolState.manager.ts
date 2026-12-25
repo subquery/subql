@@ -105,11 +105,6 @@ export class ConnectionPoolStateManager<T extends IApiConnectionSpecific<any, an
 
   //eslint-disable-next-line @typescript-eslint/require-await
   async getNextConnectedEndpoint(connectedEndpoints?: string[]): Promise<string | undefined> {
-    const primaryendpoint = this.getPrimaryEndpoint();
-    if (primaryendpoint !== undefined) {
-      return primaryendpoint;
-    }
-
     const availableEndpoints = Object.keys(this.pool).filter(
       (endpoint) => !connectedEndpoints || connectedEndpoints.includes(endpoint)
     );
@@ -117,6 +112,10 @@ export class ConnectionPoolStateManager<T extends IApiConnectionSpecific<any, an
     const endpoints = availableEndpoints.filter(
       (endpoint) => !this.pool[endpoint].backoffDelay && this.pool[endpoint].connected && !this.pool[endpoint].failed
     );
+
+    // The host primary may have recovered without this worker connecting to it.
+    const primary = endpoints.find((endpoint) => this.pool[endpoint].primary);
+    if (primary !== undefined) return primary;
 
     if (endpoints.length === 0) {
       // If all endpoints are suspended, try to find a rate-limited one
@@ -157,16 +156,6 @@ export class ConnectionPoolStateManager<T extends IApiConnectionSpecific<any, an
 
     // Return the corresponding endpoint from the sorted indices
     return endpoints[selectedIndex];
-  }
-
-  private getPrimaryEndpoint(): string | undefined {
-    return Object.keys(this.pool).find(
-      (endpoint) =>
-        this.pool[endpoint].primary &&
-        !this.pool[endpoint].backoffDelay &&
-        this.pool[endpoint].connected &&
-        !this.pool[endpoint].failed
-    );
   }
 
   get numConnections(): number {
