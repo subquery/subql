@@ -24,6 +24,19 @@ describe('ConnectionPoolStateManager', function () {
     expect(await connectionPoolStateManager.getNextConnectedEndpoint()).toEqual(EXAMPLE_ENDPOINT1);
   });
 
+  it('restricts primary selection to the connected endpoints supplied by the worker', async function () {
+    await connectionPoolStateManager.addToConnections(EXAMPLE_ENDPOINT1, true);
+    await connectionPoolStateManager.addToConnections(EXAMPLE_ENDPOINT2, false);
+
+    await expect(connectionPoolStateManager.getNextConnectedEndpoint([])).resolves.toBeUndefined();
+    await expect(connectionPoolStateManager.getNextConnectedEndpoint([EXAMPLE_ENDPOINT2])).resolves.toBe(
+      EXAMPLE_ENDPOINT2
+    );
+    await expect(
+      connectionPoolStateManager.getNextConnectedEndpoint([EXAMPLE_ENDPOINT2, EXAMPLE_ENDPOINT1])
+    ).resolves.toBe(EXAMPLE_ENDPOINT1);
+  });
+
   it('does not choose primary endpoint if failed', async function () {
     await connectionPoolStateManager.addToConnections(EXAMPLE_ENDPOINT1, true);
     await connectionPoolStateManager.addToConnections(EXAMPLE_ENDPOINT2, false);

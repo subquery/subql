@@ -85,7 +85,7 @@ export class ConnectionPoolService<T extends IApiConnectionSpecific<any, any, an
     this.cachedEndpoint = newEndpoint;
   }
 
-  get api(): T {
+  private getCurrentConnection(): {api: T; endpoint: string} {
     const endpoint = this.cachedEndpoint;
 
     if (endpoint === undefined) {
@@ -97,6 +97,42 @@ export class ConnectionPoolService<T extends IApiConnectionSpecific<any, any, an
 
     assert(api, `Api for endpoint ${endpoint} not found`);
 
+    return {api, endpoint};
+  }
+
+  /**
+   * Keep a head poll on one connection. A caught-up indexer may never fetch
+   * another batch, so a timeout must reach the pool before the next poll.
+   */
+  async readHead<R>(read: (client: T['unsafeApi']) => Promise<R>): Promise<R> {
+    if (this.cachedEndpoint === undefined) {
+      await this.updateNextConnectedApiIndex();
+    }
+    const {api, endpoint} = this.getCurrentConnection();
+    try {
+      return await read(api.unsafeApi);
+    } catch (error) {
+      try {
+        if (error instanceof Error && api.handleError(error).errorType === ApiErrorType.Timeout) {
+          await this.poolStateManager.handleBatchApiError([{endpoint, errorType: ApiErrorType.Timeout}]);
+        }
+      } catch (reportError) {
+        logger.warn(reportError, 'Failed to report head read failure');
+      }
+      throw error;
+    } finally {
+      // Reconsider recovered peers even if head reads are the only traffic.
+      // Bookkeeping must never replace the result or error of the read.
+      try {
+        await this.updateNextConnectedApiIndex();
+      } catch (selectionError) {
+        logger.warn(selectionError, 'Failed to select endpoint after head read');
+      }
+    }
+  }
+
+  get api(): T {
+    const {api, endpoint} = this.getCurrentConnection();
     const wrappedApi = new Proxy(api, {
       get: (target, prop, receiver) => {
         if (prop === 'fetchBlocks') {
