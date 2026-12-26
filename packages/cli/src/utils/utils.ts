@@ -184,14 +184,35 @@ function unwrapTsValue(value: ts.Expression): ts.Expression {
 
 // Resolve local object declarations without executing the manifest.
 function getTsProperty(source: ts.SourceFile, object: ts.Expression, name: string): ts.Expression | undefined {
-  const bindings = new Map<string, ts.Expression>();
-  for (const statement of source.statements) {
-    if (!ts.isVariableStatement(statement)) continue;
-    for (const declaration of statement.declarationList.declarations) {
-      if (ts.isIdentifier(declaration.name) && declaration.initializer) {
-        bindings.set(declaration.name.text, declaration.initializer);
+  // Aliases capture the binding at their own position, before any later redeclaration.
+  function initializerAt(reference: ts.Identifier): ts.Expression | undefined {
+    let binding: ts.Expression | undefined;
+    for (const statement of source.statements) {
+      if (statement.pos >= reference.pos) break;
+      if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) {
+          if (declaration.end > reference.pos) break;
+          if (
+            ts.isIdentifier(declaration.name) &&
+            declaration.name.text === reference.text &&
+            declaration.initializer
+          ) {
+            binding = declaration.initializer;
+          }
+        }
+      } else if (ts.isExpressionStatement(statement)) {
+        const expression = unwrapTsValue(statement.expression);
+        if (
+          ts.isBinaryExpression(expression) &&
+          expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          ts.isIdentifier(expression.left) &&
+          expression.left.text === reference.text
+        ) {
+          binding = undefined;
+        }
       }
     }
+    return binding;
   }
 
   // An absent key (undefined) allows an earlier property to win. An unknown
@@ -207,7 +228,7 @@ function getTsProperty(source: ts.SourceFile, object: ts.Expression, name: strin
   }
   function resolve(target: ts.Expression): ts.Expression | null | undefined {
     if (ts.isIdentifier(target)) {
-      const binding = bindings.get(target.text);
+      const binding = initializerAt(target);
       return binding ? lookup(binding) : null;
     }
     if (!ts.isObjectLiteralExpression(target)) return null;
@@ -215,12 +236,18 @@ function getTsProperty(source: ts.SourceFile, object: ts.Expression, name: strin
       if (ts.isSpreadAssignment(property)) {
         const value = lookup(property.expression);
         if (value !== undefined) return value;
-      } else if (ts.isComputedPropertyName(property.name)) {
-        return null;
-      } else if (property.name.text === name) {
-        if (ts.isPropertyAssignment(property)) return property.initializer;
-        return ts.isShorthandPropertyAssignment(property) ? property.name : null;
+        continue;
       }
+      const key = property.name;
+      if (ts.isComputedPropertyName(key)) {
+        const literal = unwrapTsValue(key.expression);
+        if (!ts.isStringLiteralLike(literal) && !ts.isNumericLiteral(literal)) return null;
+        if (literal.text !== name) continue;
+      } else if (key.text !== name) {
+        continue;
+      }
+      if (ts.isPropertyAssignment(property)) return property.initializer;
+      return ts.isShorthandPropertyAssignment(property) ? property.name : null;
     }
     return undefined;
   }

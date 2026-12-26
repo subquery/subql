@@ -818,6 +818,34 @@ describe('CLI codegen:generate', () => {
     }
   });
 
+  it('resolves local bindings at the reference rather than the end of the file', () => {
+    const active = "var project = {network: {endpoint: ['https://active']}, dataSources: [one]};";
+    const unused = "var project = {network: {endpoint: ['https://unused']}, dataSources: [two]};";
+    for (const manifest of [
+      `${active} export default project; ${unused}`,
+      `${active} const alias = project; ${unused} export default alias;`,
+    ]) {
+      expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://active']", 'rpc'));
+      expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(manifest.replace('[one]', '[]'));
+    }
+  });
+
+  it('does not edit an obsolete initializer after a direct reassignment', () => {
+    const manifest = `let project = {network: {endpoint : ['https://unused']}, dataSources : [two]};
+      project = {network: {endpoint: ['https://active']}, dataSources: [one]};
+      export default project;`;
+    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest);
+    expect(() => replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toThrow('dataSources not found');
+  });
+
+  it('distinguishes literal computed keys from unknown overrides', () => {
+    const manifest = "export default {network: {endpoint: ['https://rpc']}, dataSources: [one], ['other']: [two]};";
+    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://rpc']", 'rpc'));
+    expect(extractArrayValueFromTsManifest(manifest, 'dataSources')).toBe('[one]');
+    expect(extractArrayValueFromTsManifest(manifest.replace('other', 'dataSources'), 'dataSources')).toBe('[two]');
+    expect(replaceTsEndpoint(manifest.replace("'other'", 'key'), 'rpc')).toBe(manifest.replace("'other'", 'key'));
+  });
+
   it('Should replace value in tsManifetst', async () => {
     const projectPath = path.join(__dirname, '../../test/ts-manifest', DEFAULT_TS_MANIFEST);
     const m = await fs.promises.readFile(projectPath, 'utf8');
