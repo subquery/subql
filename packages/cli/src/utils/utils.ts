@@ -20,7 +20,6 @@ import {MultichainProjectManifest} from '@subql/types-core';
 import axios from 'axios';
 import ejs from 'ejs';
 import * as yaml from 'js-yaml';
-import JSON5 from 'json5';
 import {rimraf} from 'rimraf';
 import ts from 'typescript';
 import {ACCESS_TOKEN_PATH} from '../constants';
@@ -171,8 +170,39 @@ export function findMatchingIndices(
   return pairs;
 }
 
-// Read syntax only. Never execute a manifest to discover its configuration.
-function findTsValue(content: string, key: string): [number, number] | undefined {
+function unwrapTsValue(value: ts.Expression): ts.Expression {
+  while (
+    ts.isAsExpression(value) ||
+    ts.isTypeAssertionExpression(value) ||
+    ts.isSatisfiesExpression(value) ||
+    ts.isParenthesizedExpression(value)
+  ) {
+    value = value.expression;
+  }
+  return value;
+}
+
+// Resolve local object declarations without executing the manifest.
+function getTsProperty(source: ts.SourceFile, object: ts.Expression, name: string): ts.Expression | undefined {
+  let target = unwrapTsValue(object);
+  if (ts.isIdentifier(target)) {
+    const identifier = target.text;
+    const binding = source.statements
+      .filter(ts.isVariableStatement)
+      .flatMap((statement) => [...statement.declarationList.declarations])
+      .find((declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === identifier);
+    if (!binding?.initializer) return undefined;
+    target = unwrapTsValue(binding.initializer);
+  }
+  if (!ts.isObjectLiteralExpression(target)) return undefined;
+  for (const property of target.properties) {
+    if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) continue;
+    if (ts.isComputedPropertyName(property.name) || property.name.text !== name) continue;
+    return ts.isPropertyAssignment(property) ? property.initializer : property.name;
+  }
+}
+
+function findTsValue(content: string, key: string) {
   // A standalone data source must parse as an object expression, not a block.
   const wrap = content.trimStart().startsWith('{');
   const source = ts.createSourceFile('project.ts', wrap ? `(${content})` : content, ts.ScriptTarget.Latest);
@@ -186,20 +216,44 @@ function findTsValue(content: string, key: string): [number, number] | undefined
     return ts.forEachChild(node, visit);
   }
 
-  let value = visit(source);
-  if (!value) return undefined;
-  while (ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isParenthesizedExpression(value)) {
-    value = value.expression;
+  const exported = source.statements.find(ts.isExportAssignment);
+  let field: ts.Expression | undefined;
+  if (exported && key === 'dataSources') {
+    field = getTsProperty(source, exported.expression, key);
+  } else if (exported && key === 'endpoint') {
+    const network = getTsProperty(source, exported.expression, 'network');
+    field = network && getTsProperty(source, network, key);
+  } else {
+    field = visit(source);
   }
+  if (!field) return undefined;
+  const value = unwrapTsValue(field);
   const offset = wrap ? 1 : 0;
-  return [value.getStart(source) - offset, value.end - offset - 1];
+  // Init substitutes an expression that cannot retain a literal's `as const`.
+  // ABI imports only replace the array inside any existing type assertion.
+  const range = key === 'endpoint' ? field : value;
+  return {value, start: range.getStart(source) - offset, end: range.end - offset};
+}
+
+function readTsStrings(value: ts.Expression): string[] | null {
+  if (ts.isStringLiteralLike(value)) return [value.text];
+  if (!ts.isArrayLiteralExpression(value)) return null;
+  const elements = value.elements.map(unwrapTsValue);
+  return elements.every(ts.isStringLiteralLike) ? elements.map((element) => element.text) : null;
+}
+
+export function replaceTsEndpoint(content: string, replacement: string): string {
+  const field = findTsValue(content, 'endpoint');
+  if (!field || !readTsStrings(field.value)) return content;
+  return content.slice(0, field.start) + replacement + content.slice(field.end);
 }
 
 export function findArrayIndicesTsManifest(content: string, key: string): [number, number] {
   const range = findTsValue(content, key);
   if (!range) throw new Error(`${key} not found`);
-  if (content[range[0]] !== '[' || content[range[1]] !== ']') throw new Error(`${key} is not an array`);
-  return range;
+  if (!ts.isArrayLiteralExpression(range.value) || content[range.end - 1] !== ']')
+    throw new Error(`${key} is not an array`);
+  return [range.start, range.end - 1];
 }
 export function replaceArrayValueInTsManifest(content: string, key: string, newValue: string): string {
   const [startIndex, endIndex] = findArrayIndicesTsManifest(content, key);
@@ -215,23 +269,19 @@ export function extractFromTs(
   patterns: {[key: string]: RegExp | undefined}
 ): {[key: string]: string | string[] | null} {
   const result: {[key: string]: string | string[] | null} = {};
-  // TODO should extract then validate value type ?
-  // check what the following char is after key
   const arrKeys = ['endpoint', 'topics'];
   const nestArr = ['dataSources', 'handlers'];
   for (const key in patterns) {
     if (!nestArr.includes(key)) {
       const regExp = patterns[key];
       assert(regExp, `Pattern for ${key} is not defined`);
-      const range = findTsValue(manifest, key);
-      const value = range && manifest.slice(range[0], range[1] + 1);
-      const match = value && `${key}:${value}`.match(regExp);
-
-      if (arrKeys.includes(key) && match) {
-        const inputStr = value.replace(/`/g, '"');
-        const jsonOutput = JSON5.parse(inputStr);
-        result[key] = Array.isArray(jsonOutput) ? jsonOutput : [jsonOutput];
+      const field = findTsValue(manifest, key);
+      if (!field) {
+        result[key] = null;
+      } else if (arrKeys.includes(key)) {
+        result[key] = readTsStrings(field.value);
       } else {
+        const match = `${key}:${manifest.slice(field.start, field.end)}`.match(regExp);
         result[key] = match ? match[1] : null;
       }
     } else {

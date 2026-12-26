@@ -744,6 +744,37 @@ describe('CLI codegen:generate', () => {
     );
   });
 
+  it('reads and replaces only the data sources of the default export', () => {
+    const helper = 'const helper = {dataSources : [1]};';
+    const manifest = `${helper} const project = {dataSources: [2]}; export default project;`;
+    expect(extractArrayValueFromTsManifest(manifest, 'dataSources')).toBe('[2]');
+    expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(
+      `${helper} const project = {dataSources: []}; export default project;`
+    );
+  });
+
+  it('preserves an angle-bracket assertion on an exported array', () => {
+    const manifest = 'export default {dataSources: <Source[]>[one]};';
+    expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(
+      'export default {dataSources: <Source[]>[]};'
+    );
+  });
+
+  it('collects every concrete filter after empty and commented filters', () => {
+    const sources = `[{options: {address: 'ABC'}, mapping: {handlers: [
+      {filter: {function: undefined, topics: []}},
+      // {filter: {function: 'ignored()'}},
+      {filter: {function: 'approve()'}},
+      {filter: {function: 'send()'}},
+      {filter: {topics: ['Transfer()']}},
+      {filter: {topics: ['Approval()']}},
+    ]}}]`;
+    expect(tsExtractor(sources, 'abc')).toStrictEqual({
+      existingFunctions: ['approve()', 'send()'],
+      existingEvents: ['Transfer()', 'Approval()'],
+    });
+  });
+
   it('Should replace value in tsManifetst', async () => {
     const projectPath = path.join(__dirname, '../../test/ts-manifest', DEFAULT_TS_MANIFEST);
     const m = await fs.promises.readFile(projectPath, 'utf8');

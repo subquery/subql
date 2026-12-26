@@ -372,15 +372,10 @@ export const tsExtractor: ManifestExtractor<string> = (dataSources, casedInputAd
     .forEach((d) => {
       const extractedValue = extractFromTs(d, {handlers: undefined}) as {handlers: string};
 
-      const regResult = extractFromTs(extractedValue.handlers, {
-        topics: TOPICS_REG,
-        function: FUNCTION_REG,
-      });
-      if (regResult.topics !== null) {
-        existingEvents.push(regResult.topics[0]);
-      }
-      if (regResult.function !== null) {
-        existingFunctions.push(regResult.function as string);
+      for (const handler of splitArrayString(extractedValue.handlers)) {
+        const filter = extractFromTs(handler, {topics: TOPICS_REG, function: FUNCTION_REG});
+        if (filter.topics?.[0]) existingEvents.push(filter.topics[0]);
+        if (typeof filter.function === 'string') existingFunctions.push(filter.function);
       }
     });
 

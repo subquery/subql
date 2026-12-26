@@ -15,6 +15,7 @@ import {
   fetchTemplates,
   prepareManifest,
   preparePackage,
+  readDefaults,
   validateEthereumProjectManifest,
 } from './init-controller';
 
@@ -167,6 +168,55 @@ describe('Cli can create project (mocked)', () => {
       )
     ).toStrictEqual({endpoint: ['wss://aaa']});
   });
+  it('reads only the exported project network endpoint', async () => {
+    const dir = await makeTempDir();
+    await fs.promises.writeFile(path.join(dir, 'package.json'), '{}');
+    const manifest = `const helper = {endpoint: /* unrelated */ 'https://other'};
+      const project = {network: {endpoint: ['https://rpc']}};
+      export default project;`;
+    await fs.promises.writeFile(path.join(dir, DEFAULT_TS_MANIFEST), manifest);
+    expect((await readDefaults(dir)).endpoint).toEqual(['https://rpc']);
+  });
+
+  it('rewrites the same complete endpoint array read by init', async () => {
+    const dir = await makeTempDir();
+    const file = path.join(dir, DEFAULT_TS_MANIFEST);
+    const manifest = "export default {network: {endpoint: ['https://rpc', /* ] */ 'https://second']}};";
+    await fs.promises.writeFile(file, manifest);
+    expect(extractFromTs(manifest, {endpoint: ENDPOINT_REG}).endpoint).toEqual(['https://rpc', 'https://second']);
+    await prepareManifest(dir, projectSpec);
+    expect(await fs.promises.readFile(file, 'utf8')).toContain(
+      "export default {network: {endpoint: process.env.ENDPOINT!?.split(',') as string[] | string}};"
+    );
+  });
+
+  it('replaces an asserted endpoint only in the referenced network object', async () => {
+    const dir = await makeTempDir();
+    const file = path.join(dir, DEFAULT_TS_MANIFEST);
+    const helper = "const helper = {endpoint: 'https://other'};";
+    const manifest = `${helper}
+      const network = {endpoint: /* rpc */ ['https://rpc'] as const};
+      export default {network};`;
+    await fs.promises.writeFile(file, manifest);
+    expect(extractFromTs(manifest, {endpoint: ENDPOINT_REG}).endpoint).toEqual(['https://rpc']);
+    await prepareManifest(dir, projectSpec);
+    const updated = await fs.promises.readFile(file, 'utf8');
+    expect(updated).toContain(helper);
+    expect(updated).toContain(
+      "const network = {endpoint: /* rpc */ process.env.ENDPOINT!?.split(',') as string[] | string};"
+    );
+  });
+
+  it('ignores dynamic endpoint expressions instead of parsing them as literals', async () => {
+    const dir = await makeTempDir();
+    await fs.promises.writeFile(path.join(dir, 'package.json'), '{}');
+    const manifest = "export default {network: {endpoint: ['https://rpc'].concat([])}};";
+    await fs.promises.writeFile(path.join(dir, DEFAULT_TS_MANIFEST), manifest);
+    expect((await readDefaults(dir)).endpoint).toEqual([]);
+    await prepareManifest(dir, projectSpec);
+    expect(await fs.promises.readFile(path.join(dir, DEFAULT_TS_MANIFEST), 'utf8')).toContain(manifest);
+  });
+
   it('Ensure prepareManifest and preparePackage correctness for project.ts', async () => {
     const project = {
       name: 'test-1',
