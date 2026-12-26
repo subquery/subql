@@ -22,6 +22,7 @@ import {
   extractFromTs,
   findMatchingIndices,
   replaceArrayValueInTsManifest,
+  replaceTsEndpoint,
   resolveToAbsolutePath,
   splitArrayString,
 } from '../utils';
@@ -773,6 +774,48 @@ describe('CLI codegen:generate', () => {
       existingFunctions: ['approve()', 'send()'],
       existingEvents: ['Transfer()', 'Approval()'],
     });
+  });
+
+  it('keeps the first event topic when later slots are wildcards', () => {
+    const sources = `[{options: {address: 'ABC'}, mapping: {handlers: [
+      {filter: {topics: ['Transfer(address,address,uint256)', null]}},
+      {filter: {topics: [null, 'ignored']}},
+    ]}}]`;
+    expect(tsExtractor(sources, 'abc').existingEvents).toEqual(['Transfer(address,address,uint256)']);
+    expect(extractFromTs("endpoint: ['https://rpc', null]", {endpoint: ENDPOINT_REG}).endpoint).toBeNull();
+  });
+
+  it('follows local aliases of the exported project', () => {
+    const manifest = `const project = {network: {endpoint: ['https://rpc']}, dataSources: [one]};
+      const alias = project;
+      export default alias;`;
+    expect(extractFromTs(manifest, {dataSources: undefined, endpoint: ENDPOINT_REG})).toEqual({
+      dataSources: '[one]',
+      endpoint: ['https://rpc'],
+    });
+  });
+
+  it('uses the last matching explicit or spread property for reads and edits', () => {
+    const project = "const project = {network: {endpoint: ['https://rpc']}, dataSources: [one]};";
+    const manifest = `${project} export default {dataSources: [zero], ...project, ...{name: 'test'}};`;
+    expect(extractFromTs(manifest, {dataSources: undefined, endpoint: ENDPOINT_REG})).toEqual({
+      dataSources: '[one]',
+      endpoint: ['https://rpc'],
+    });
+    expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(manifest.replace('[one]', '[]'));
+    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://rpc']", 'rpc'));
+    const override = `${project} export default {...project, dataSources: [two]};`;
+    expect(replaceArrayValueInTsManifest(override, 'dataSources', '[]')).toBe(override.replace('[two]', '[]'));
+  });
+
+  it('stops at cyclic bindings or a later spread that cannot be resolved', () => {
+    for (const manifest of [
+      'const a = b; const b = a; export default a;',
+      'const a = {...b}; const b = {...a}; export default a;',
+      'export default {dataSources: [], ...getConfig()};',
+    ]) {
+      expect(() => replaceArrayValueInTsManifest(manifest, 'dataSources', '[one]')).toThrow('dataSources not found');
+    }
   });
 
   it('Should replace value in tsManifetst', async () => {

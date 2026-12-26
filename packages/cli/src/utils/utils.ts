@@ -184,22 +184,47 @@ function unwrapTsValue(value: ts.Expression): ts.Expression {
 
 // Resolve local object declarations without executing the manifest.
 function getTsProperty(source: ts.SourceFile, object: ts.Expression, name: string): ts.Expression | undefined {
-  let target = unwrapTsValue(object);
-  if (ts.isIdentifier(target)) {
-    const identifier = target.text;
-    const binding = source.statements
-      .filter(ts.isVariableStatement)
-      .flatMap((statement) => [...statement.declarationList.declarations])
-      .find((declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === identifier);
-    if (!binding?.initializer) return undefined;
-    target = unwrapTsValue(binding.initializer);
+  const bindings = new Map<string, ts.Expression>();
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.initializer) {
+        bindings.set(declaration.name.text, declaration.initializer);
+      }
+    }
   }
-  if (!ts.isObjectLiteralExpression(target)) return undefined;
-  for (const property of target.properties) {
-    if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) continue;
-    if (ts.isComputedPropertyName(property.name) || property.name.text !== name) continue;
-    return ts.isPropertyAssignment(property) ? property.initializer : property.name;
+
+  // An absent key (undefined) allows an earlier property to win. An unknown
+  // spread (null) could override it, so never edit through one.
+  const cache = new Map<ts.Expression, ts.Expression | null | undefined>();
+  function lookup(expression: ts.Expression): ts.Expression | null | undefined {
+    const target = unwrapTsValue(expression);
+    if (cache.has(target)) return cache.get(target);
+    cache.set(target, null); // Stop cyclic aliases and spreads.
+    const value = resolve(target);
+    cache.set(target, value);
+    return value;
   }
+  function resolve(target: ts.Expression): ts.Expression | null | undefined {
+    if (ts.isIdentifier(target)) {
+      const binding = bindings.get(target.text);
+      return binding ? lookup(binding) : null;
+    }
+    if (!ts.isObjectLiteralExpression(target)) return null;
+    for (const property of [...target.properties].reverse()) {
+      if (ts.isSpreadAssignment(property)) {
+        const value = lookup(property.expression);
+        if (value !== undefined) return value;
+      } else if (ts.isComputedPropertyName(property.name)) {
+        return null;
+      } else if (property.name.text === name) {
+        if (ts.isPropertyAssignment(property)) return property.initializer;
+        return ts.isShorthandPropertyAssignment(property) ? property.name : null;
+      }
+    }
+    return undefined;
+  }
+  return lookup(object) ?? undefined;
 }
 
 function findTsValue(content: string, key: string) {
@@ -235,11 +260,14 @@ function findTsValue(content: string, key: string) {
   return {value, start: range.getStart(source) - offset, end: range.end - offset};
 }
 
-function readTsStrings(value: ts.Expression): string[] | null {
+function readTsStrings(value: ts.Expression, topics = false): string[] | null {
   if (ts.isStringLiteralLike(value)) return [value.text];
   if (!ts.isArrayLiteralExpression(value)) return null;
   const elements = value.elements.map(unwrapTsValue);
-  return elements.every(ts.isStringLiteralLike) ? elements.map((element) => element.text) : null;
+  if (elements.every(ts.isStringLiteralLike)) return elements.map((element) => element.text);
+  // Only the first topic identifies the event. Later slots can be null wildcards.
+  if (topics && elements.length && ts.isStringLiteralLike(elements[0])) return [elements[0].text];
+  return null;
 }
 
 export function replaceTsEndpoint(content: string, replacement: string): string {
@@ -279,7 +307,7 @@ export function extractFromTs(
       if (!field) {
         result[key] = null;
       } else if (arrKeys.includes(key)) {
-        result[key] = readTsStrings(field.value);
+        result[key] = readTsStrings(field.value, key === 'topics');
       } else {
         const match = `${key}:${manifest.slice(field.start, field.end)}`.match(regExp);
         result[key] = match ? match[1] : null;
