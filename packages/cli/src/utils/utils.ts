@@ -183,6 +183,31 @@ function unwrapTsValue(value: ts.Expression): ts.Expression {
   return value;
 }
 
+function writesTsBinding(expression: ts.Expression, name: string): boolean {
+  // In a destructuring target, follow values rather than keys or member names.
+  function targets(value: ts.Expression): boolean {
+    const target = unwrapTsValue(value);
+    if (ts.isIdentifier(target)) return target.text === name;
+    if (ts.isSpreadElement(target)) return targets(target.expression);
+    if (ts.isArrayLiteralExpression(target)) return target.elements.some(targets);
+    if (!ts.isObjectLiteralExpression(target)) return false;
+    return target.properties.some((property) => {
+      if (ts.isShorthandPropertyAssignment(property)) return property.name.text === name;
+      if (ts.isPropertyAssignment(property)) return targets(property.initializer);
+      return ts.isSpreadAssignment(property) && targets(property.expression);
+    });
+  }
+
+  function visit(node: ts.Node): boolean {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node) || ts.isTypeNode(node)) return false;
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && targets(node.left)) {
+      return true;
+    }
+    return !!ts.forEachChild(node, visit);
+  }
+  return visit(expression);
+}
+
 // Resolve local object declarations without executing the manifest.
 function getTsProperty(source: ts.SourceFile, object: ts.Expression, name: string): ts.Expression | undefined {
   // Aliases capture the binding at their own position, before any later redeclaration.
@@ -193,21 +218,19 @@ function getTsProperty(source: ts.SourceFile, object: ts.Expression, name: strin
       if (ts.isVariableStatement(statement)) {
         for (const declaration of statement.declarationList.declarations) {
           if (declaration.end > reference.pos) break;
-          if (
-            ts.isIdentifier(declaration.name) &&
-            declaration.name.text === reference.text &&
-            declaration.initializer
-          ) {
+          if (!declaration.initializer) continue;
+          if (ts.isIdentifier(declaration.name) && declaration.name.text === reference.text) {
             binding = declaration.initializer;
+          } else if (binding && writesTsBinding(declaration.initializer, reference.text)) {
+            binding = undefined;
           }
         }
-      } else if (ts.isExpressionStatement(statement)) {
-        const expression = unwrapTsValue(statement.expression);
-        if (!ts.isBinaryExpression(expression) || expression.operatorToken.kind !== ts.SyntaxKind.EqualsToken) continue;
-        const target = unwrapTsValue(expression.left);
-        if (ts.isIdentifier(target) && target.text === reference.text) {
-          binding = undefined;
-        }
+      } else if (
+        binding &&
+        ts.isExpressionStatement(statement) &&
+        writesTsBinding(statement.expression, reference.text)
+      ) {
+        binding = undefined;
       }
     }
     return binding;

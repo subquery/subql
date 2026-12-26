@@ -824,6 +824,8 @@ describe('CLI codegen:generate', () => {
     for (const manifest of [
       `${active} export default project; ${unused}`,
       `${active} const alias = project; ${unused} export default alias;`,
+      `${active} export default project; [project] = [other];`,
+      `${active} const alias = project; ({p: project} = src); export default alias;`,
     ]) {
       expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://active']", 'rpc'));
       expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(manifest.replace('[one]', '[]'));
@@ -840,6 +842,36 @@ describe('CLI codegen:generate', () => {
       expect(() => replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toThrow('dataSources not found');
     }
   );
+
+  it.each([
+    '[project] = [other]',
+    '({p: project} = src)',
+    '({project} = src)',
+    '[{p: [project = fallback]}] = src',
+    '({...project} = src)',
+    'foo((project as any) = other)',
+    'const result = foo(project = other)',
+  ])('does not use the previous binding after %s', (statement) => {
+    const manifest = `let project = {network: {endpoint: ['https://unused']}, dataSources: [two]};
+      ${statement};
+      export default project;`;
+    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest);
+    expect(() => extractArrayValueFromTsManifest(manifest, 'dataSources')).toThrow('dataSources not found');
+    expect(() => replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toThrow('dataSources not found');
+  });
+
+  it('ignores reads, unrelated targets and deferred assignments', () => {
+    const manifest = `let project = {network: {endpoint: ['https://active']}, dataSources: [one]};
+      [other] = [project];
+      ({project: other} = src);
+      obj.project = other;
+      foo(project);
+      const later = () => { project = other; };
+      export default project;`;
+    expect(extractArrayValueFromTsManifest(manifest, 'dataSources')).toBe('[one]');
+    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://active']", 'rpc'));
+    expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(manifest.replace('[one]', '[]'));
+  });
 
   it('distinguishes literal computed keys from unknown overrides', () => {
     const manifest = "export default {network: {endpoint: ['https://rpc']}, dataSources: [one], ['other']: [two]};";
