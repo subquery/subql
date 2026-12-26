@@ -830,13 +830,16 @@ describe('CLI codegen:generate', () => {
     }
   });
 
-  it('does not edit an obsolete initializer after a direct reassignment', () => {
-    const manifest = `let project = {network: {endpoint : ['https://unused']}, dataSources : [two]};
-      project = {network: {endpoint: ['https://active']}, dataSources: [one]};
-      export default project;`;
-    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest);
-    expect(() => replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toThrow('dataSources not found');
-  });
+  it.each(['project', '(project)', '(project as any)', 'project!', '((project!) as any)'])(
+    'does not edit an obsolete initializer after assigning to %s',
+    (target) => {
+      const manifest = `let project = {network: {endpoint: ['https://unused']}, dataSources: [two]};
+        ${target} = {network: {endpoint: ['https://active']}, dataSources: [one]};
+        export default project;`;
+      expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest);
+      expect(() => replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toThrow('dataSources not found');
+    }
+  );
 
   it('distinguishes literal computed keys from unknown overrides', () => {
     const manifest = "export default {network: {endpoint: ['https://rpc']}, dataSources: [one], ['other']: [two]};";

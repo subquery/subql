@@ -175,6 +175,7 @@ function unwrapTsValue(value: ts.Expression): ts.Expression {
     ts.isAsExpression(value) ||
     ts.isTypeAssertionExpression(value) ||
     ts.isSatisfiesExpression(value) ||
+    ts.isNonNullExpression(value) ||
     ts.isParenthesizedExpression(value)
   ) {
     value = value.expression;
@@ -202,12 +203,9 @@ function getTsProperty(source: ts.SourceFile, object: ts.Expression, name: strin
         }
       } else if (ts.isExpressionStatement(statement)) {
         const expression = unwrapTsValue(statement.expression);
-        if (
-          ts.isBinaryExpression(expression) &&
-          expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-          ts.isIdentifier(expression.left) &&
-          expression.left.text === reference.text
-        ) {
+        if (!ts.isBinaryExpression(expression) || expression.operatorToken.kind !== ts.SyntaxKind.EqualsToken) continue;
+        const target = unwrapTsValue(expression.left);
+        if (ts.isIdentifier(target) && target.text === reference.text) {
           binding = undefined;
         }
       }
