@@ -366,8 +366,8 @@ export const tsExtractor: ManifestExtractor<string> = (dataSources, casedInputAd
 
   splitArrayString(dataSources)
     .filter((d) => {
-      const match = d.match(ADDRESS_REG);
-      return match && match.length >= 2 && match[1].toLowerCase() === casedInputAddress;
+      const {address} = extractFromTs(d, {address: ADDRESS_REG});
+      return typeof address === 'string' && address.toLowerCase() === casedInputAddress;
     })
     .forEach((d) => {
       const extractedValue = extractFromTs(d, {handlers: undefined}) as {handlers: string};

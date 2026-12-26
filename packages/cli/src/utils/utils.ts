@@ -22,6 +22,7 @@ import ejs from 'ejs';
 import * as yaml from 'js-yaml';
 import JSON5 from 'json5';
 import {rimraf} from 'rimraf';
+import ts from 'typescript';
 import {ACCESS_TOKEN_PATH} from '../constants';
 
 export async function delay(sec: number): Promise<void> {
@@ -169,14 +170,36 @@ export function findMatchingIndices(
 
   return pairs;
 }
+
+// Read syntax only. Never execute a manifest to discover its configuration.
+function findTsValue(content: string, key: string): [number, number] | undefined {
+  // A standalone data source must parse as an object expression, not a block.
+  const wrap = content.trimStart().startsWith('{');
+  const source = ts.createSourceFile('project.ts', wrap ? `(${content})` : content, ts.ScriptTarget.Latest);
+
+  function visit(node: ts.Node): ts.Expression | undefined {
+    if (ts.isPropertyAssignment(node) && node.name.getText(source) === key) return node.initializer;
+    // Standalone fragments such as "endpoint: '...'" parse as labelled statements.
+    if (ts.isLabeledStatement(node) && node.label.text === key && ts.isExpressionStatement(node.statement)) {
+      return node.statement.expression;
+    }
+    return ts.forEachChild(node, visit);
+  }
+
+  let value = visit(source);
+  if (!value) return undefined;
+  while (ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isParenthesizedExpression(value)) {
+    value = value.expression;
+  }
+  const offset = wrap ? 1 : 0;
+  return [value.getStart(source) - offset, value.end - offset - 1];
+}
+
 export function findArrayIndicesTsManifest(content: string, key: string): [number, number] {
-  const start = content.indexOf(`${key}:`);
-  if (start === -1) throw new Error(`${key} not found`);
-  const pairs = findMatchingIndices(content, '[', ']', start);
-
-  if (pairs.length === 0) throw new Error(`${key} contains unbalanced brackets`);
-
-  return pairs[0];
+  const range = findTsValue(content, key);
+  if (!range) throw new Error(`${key} not found`);
+  if (content[range[0]] !== '[' || content[range[1]] !== ']') throw new Error(`${key} is not an array`);
+  return range;
 }
 export function replaceArrayValueInTsManifest(content: string, key: string, newValue: string): string {
   const [startIndex, endIndex] = findArrayIndicesTsManifest(content, key);
@@ -200,10 +223,12 @@ export function extractFromTs(
     if (!nestArr.includes(key)) {
       const regExp = patterns[key];
       assert(regExp, `Pattern for ${key} is not defined`);
-      const match = manifest.match(regExp);
+      const range = findTsValue(manifest, key);
+      const value = range && manifest.slice(range[0], range[1] + 1);
+      const match = value && `${key}:${value}`.match(regExp);
 
       if (arrKeys.includes(key) && match) {
-        const inputStr = match[1].replace(/`/g, '"');
+        const inputStr = value.replace(/`/g, '"');
         const jsonOutput = JSON5.parse(inputStr);
         result[key] = Array.isArray(jsonOutput) ? jsonOutput : [jsonOutput];
       } else {
@@ -218,22 +243,14 @@ export function extractFromTs(
 }
 
 export function splitArrayString(arrayStr: string): string[] {
-  // Remove the starting and ending square brackets
-  const content = arrayStr.trim().slice(1, -1).trim();
-  const pairs: [number, number][] = [];
-  let lastEndIndex = 0;
-
-  while (lastEndIndex < content.length) {
-    const newPairs = findMatchingIndices(content, '{', '}', lastEndIndex);
-    if (newPairs.length === 0) break;
-    pairs.push(newPairs[0]);
-    lastEndIndex = newPairs[0][1] + 1;
-  }
-
-  return pairs.map(([start, end]) => {
-    // Extract the string and further process to remove excess whitespace
-    const extracted = content.slice(start, end + 1).trim();
-    return extracted.replace(/\s+/g, ' ');
+  const source = ts.createSourceFile('project.ts', arrayStr, ts.ScriptTarget.Latest);
+  const statement = source.statements[0];
+  if (!statement || !ts.isExpressionStatement(statement) || !ts.isArrayLiteralExpression(statement.expression))
+    return [];
+  return statement.expression.elements.map((element) => {
+    const text = ts.isStringLiteralLike(element) ? element.text : element.getText(source);
+    // Keep line breaks so a line comment cannot swallow the following fields.
+    return text.replace(/[ \t]+/g, ' ');
   });
 }
 

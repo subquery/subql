@@ -596,7 +596,6 @@ describe('CLI codegen:generate', () => {
     });
   });
   it('tsExtractor should extract existing events and functions from ts-manifest', () => {
-    // TODO: extractor fails when encountering comments
     expect(tsExtractor(mockDsStr, '0x60781C2586D68229fde47564546784ab3fACA982'.toLowerCase())).toStrictEqual({
       existingEvents: ['Transfer(address,address,uint256)'],
       existingFunctions: ['approve(address,uint256)'],
@@ -615,8 +614,7 @@ describe('CLI codegen:generate', () => {
     // locate handlers in DS
     expect(findMatchingIndices(mockDsStr, '[', ']', mockDsStr.indexOf('handlers: '))).toStrictEqual([[630, 1278]]);
   });
-  // TODO failing test due to unable to process comments
-  it.skip('extract from TS manifest', async () => {
+  it('extract from TS manifest', async () => {
     const projectPath = path.join(__dirname, '../../test/ts-manifest', DEFAULT_TS_MANIFEST);
     const m = await fs.promises.readFile(projectPath, 'utf8');
     const v = extractFromTs(m, {
@@ -698,13 +696,54 @@ describe('CLI codegen:generate', () => {
         '          },\n' +
         '        ]'
     );
-    // TODO expected to fail, due to unable to skip comments
     expect(v.function).toMatch('approve(address spender, uint256 rawAmount)');
     expect(v.topics?.[0]).toMatch('Transfer(address indexed from, address indexed to, uint256 amount)');
     expect(v.endpoint?.[0]).toMatch('https://eth.api.onfinality.io/public');
   });
-  // });
-  // All these test should test against mockData as well as
+  it('ignores commented filters and addresses without losing the next line', () => {
+    const sources = `[{
+      // address: 'old', handlers: [] }
+      options: {address: /* current contract */ 'ABC'},
+      mapping: {handlers: [{
+        // function: 'wrong()', topics: ['Wrong()']
+        filter: {function: 'approve()', topics: /* ] */ ['Transfer()']},
+      }]},
+    }]`;
+    expect(tsExtractor(sources, 'abc')).toStrictEqual({
+      existingEvents: ['Transfer()'],
+      existingFunctions: ['approve()'],
+    });
+    expect(tsExtractor(sources, 'old')).toStrictEqual({existingEvents: [], existingFunctions: []});
+  });
+
+  it('preserves original source ranges when comments or strings contain array syntax', () => {
+    const prefix = `// dataSources: []
+      const project = {
+        description: "dataSources: [fake]",
+        endpoint: 'https://example.org/path/*literal*/',
+        dataSources: /* old [example] */ `;
+    const sources = `[{/* ] */ mapping: {file: 'a]b', handlers: []}}]`;
+    const manifest = prefix + sources + '};';
+    expect(extractFromTs(manifest, {dataSources: undefined, endpoint: ENDPOINT_REG})).toStrictEqual({
+      dataSources: sources,
+      endpoint: ['https://example.org/path/*literal*/'],
+    });
+    expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(prefix + '[]};');
+  });
+
+  it('reads nested handlers after a template expression without evaluating the manifest', () => {
+    const sources =
+      "[{options: {address: 'abc'}, mapping: {file: `./${name}.js`, handlers: [{filter: {function: 'send()'}}]}}]";
+    expect(tsExtractor(sources, 'abc').existingFunctions).toStrictEqual(['send()']);
+  });
+
+  it('keeps type assertions and inline comments around the replaced array', () => {
+    const manifest = 'const project = {dataSources: /* keep */ [/* old */] as const};';
+    expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(
+      'const project = {dataSources: /* keep */ [] as const};'
+    );
+  });
+
   it('Should replace value in tsManifetst', async () => {
     const projectPath = path.join(__dirname, '../../test/ts-manifest', DEFAULT_TS_MANIFEST);
     const m = await fs.promises.readFile(projectPath, 'utf8');
