@@ -22,6 +22,7 @@ import {
   extractFromTs,
   findMatchingIndices,
   replaceArrayValueInTsManifest,
+  replaceTsEndpoint,
   resolveToAbsolutePath,
   splitArrayString,
 } from '../utils';
@@ -596,7 +597,6 @@ describe('CLI codegen:generate', () => {
     });
   });
   it('tsExtractor should extract existing events and functions from ts-manifest', () => {
-    // TODO: extractor fails when encountering comments
     expect(tsExtractor(mockDsStr, '0x60781C2586D68229fde47564546784ab3fACA982'.toLowerCase())).toStrictEqual({
       existingEvents: ['Transfer(address,address,uint256)'],
       existingFunctions: ['approve(address,uint256)'],
@@ -615,8 +615,7 @@ describe('CLI codegen:generate', () => {
     // locate handlers in DS
     expect(findMatchingIndices(mockDsStr, '[', ']', mockDsStr.indexOf('handlers: '))).toStrictEqual([[630, 1278]]);
   });
-  // TODO failing test due to unable to process comments
-  it.skip('extract from TS manifest', async () => {
+  it('extract from TS manifest', async () => {
     const projectPath = path.join(__dirname, '../../test/ts-manifest', DEFAULT_TS_MANIFEST);
     const m = await fs.promises.readFile(projectPath, 'utf8');
     const v = extractFromTs(m, {
@@ -698,13 +697,190 @@ describe('CLI codegen:generate', () => {
         '          },\n' +
         '        ]'
     );
-    // TODO expected to fail, due to unable to skip comments
     expect(v.function).toMatch('approve(address spender, uint256 rawAmount)');
     expect(v.topics?.[0]).toMatch('Transfer(address indexed from, address indexed to, uint256 amount)');
     expect(v.endpoint?.[0]).toMatch('https://eth.api.onfinality.io/public');
   });
-  // });
-  // All these test should test against mockData as well as
+  it('ignores commented filters and addresses without losing the next line', () => {
+    const sources = `[{
+      // address: 'old', handlers: [] }
+      options: {address: /* current contract */ 'ABC'},
+      mapping: {handlers: [{
+        // function: 'wrong()', topics: ['Wrong()']
+        filter: {function: 'approve()', topics: /* ] */ ['Transfer()']},
+      }]},
+    }]`;
+    expect(tsExtractor(sources, 'abc')).toStrictEqual({
+      existingEvents: ['Transfer()'],
+      existingFunctions: ['approve()'],
+    });
+    expect(tsExtractor(sources, 'old')).toStrictEqual({existingEvents: [], existingFunctions: []});
+  });
+
+  it('preserves original source ranges when comments or strings contain array syntax', () => {
+    const prefix = `// dataSources: []
+      const project = {
+        description: "dataSources: [fake]",
+        endpoint: 'https://example.org/path/*literal*/',
+        dataSources: /* old [example] */ `;
+    const sources = `[{/* ] */ mapping: {file: 'a]b', handlers: []}}]`;
+    const manifest = prefix + sources + '};';
+    expect(extractFromTs(manifest, {dataSources: undefined, endpoint: ENDPOINT_REG})).toStrictEqual({
+      dataSources: sources,
+      endpoint: ['https://example.org/path/*literal*/'],
+    });
+    expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(prefix + '[]};');
+  });
+
+  it('reads nested handlers after a template expression without evaluating the manifest', () => {
+    const sources =
+      "[{options: {address: 'abc'}, mapping: {file: `./${name}.js`, handlers: [{filter: {function: 'send()'}}]}}]";
+    expect(tsExtractor(sources, 'abc').existingFunctions).toStrictEqual(['send()']);
+  });
+
+  it('keeps type assertions and inline comments around the replaced array', () => {
+    const manifest = 'const project = {dataSources: /* keep */ [/* old */] as const};';
+    expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(
+      'const project = {dataSources: /* keep */ [] as const};'
+    );
+  });
+
+  it('reads and replaces only the data sources of the default export', () => {
+    const helper = 'const helper = {dataSources : [1]};';
+    const manifest = `${helper} const project = {dataSources: [2]}; export default project;`;
+    expect(extractArrayValueFromTsManifest(manifest, 'dataSources')).toBe('[2]');
+    expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(
+      `${helper} const project = {dataSources: []}; export default project;`
+    );
+  });
+
+  it('preserves an angle-bracket assertion on an exported array', () => {
+    const manifest = 'export default {dataSources: <Source[]>[one]};';
+    expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(
+      'export default {dataSources: <Source[]>[]};'
+    );
+  });
+
+  it('collects every concrete filter after empty and commented filters', () => {
+    const sources = `[{options: {address: 'ABC'}, mapping: {handlers: [
+      {filter: {function: undefined, topics: []}},
+      // {filter: {function: 'ignored()'}},
+      {filter: {function: 'approve()'}},
+      {filter: {function: 'send()'}},
+      {filter: {topics: ['Transfer()']}},
+      {filter: {topics: ['Approval()']}},
+    ]}}]`;
+    expect(tsExtractor(sources, 'abc')).toStrictEqual({
+      existingFunctions: ['approve()', 'send()'],
+      existingEvents: ['Transfer()', 'Approval()'],
+    });
+  });
+
+  it('keeps the first event topic when later slots are wildcards', () => {
+    const sources = `[{options: {address: 'ABC'}, mapping: {handlers: [
+      {filter: {topics: ['Transfer(address,address,uint256)', null]}},
+      {filter: {topics: [null, 'ignored']}},
+    ]}}]`;
+    expect(tsExtractor(sources, 'abc').existingEvents).toEqual(['Transfer(address,address,uint256)']);
+    expect(extractFromTs("endpoint: ['https://rpc', null]", {endpoint: ENDPOINT_REG}).endpoint).toBeNull();
+  });
+
+  it('follows local aliases of the exported project', () => {
+    const manifest = `const project = {network: {endpoint: ['https://rpc']}, dataSources: [one]};
+      const alias = project;
+      export default alias;`;
+    expect(extractFromTs(manifest, {dataSources: undefined, endpoint: ENDPOINT_REG})).toEqual({
+      dataSources: '[one]',
+      endpoint: ['https://rpc'],
+    });
+  });
+
+  it('uses the last matching explicit or spread property for reads and edits', () => {
+    const project = "const project = {network: {endpoint: ['https://rpc']}, dataSources: [one]};";
+    const manifest = `${project} export default {dataSources: [zero], ...project, ...{name: 'test'}};`;
+    expect(extractFromTs(manifest, {dataSources: undefined, endpoint: ENDPOINT_REG})).toEqual({
+      dataSources: '[one]',
+      endpoint: ['https://rpc'],
+    });
+    expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(manifest.replace('[one]', '[]'));
+    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://rpc']", 'rpc'));
+    const override = `${project} export default {...project, dataSources: [two]};`;
+    expect(replaceArrayValueInTsManifest(override, 'dataSources', '[]')).toBe(override.replace('[two]', '[]'));
+  });
+
+  it('stops at cyclic bindings or a later spread that cannot be resolved', () => {
+    for (const manifest of [
+      'const a = b; const b = a; export default a;',
+      'const a = {...b}; const b = {...a}; export default a;',
+      'export default {dataSources: [], ...getConfig()};',
+    ]) {
+      expect(() => replaceArrayValueInTsManifest(manifest, 'dataSources', '[one]')).toThrow('dataSources not found');
+    }
+  });
+
+  it('resolves local bindings at the reference rather than the end of the file', () => {
+    const active = "var project = {network: {endpoint: ['https://active']}, dataSources: [one]};";
+    const unused = "var project = {network: {endpoint: ['https://unused']}, dataSources: [two]};";
+    for (const manifest of [
+      `${active} export default project; ${unused}`,
+      `${active} const alias = project; ${unused} export default alias;`,
+      `${active} export default project; [project] = [other];`,
+      `${active} const alias = project; ({p: project} = src); export default alias;`,
+    ]) {
+      expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://active']", 'rpc'));
+      expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(manifest.replace('[one]', '[]'));
+    }
+  });
+
+  it.each(['project', '(project)', '(project as any)', 'project!', '((project!) as any)'])(
+    'does not edit an obsolete initializer after assigning to %s',
+    (target) => {
+      const manifest = `let project = {network: {endpoint: ['https://unused']}, dataSources: [two]};
+        ${target} = {network: {endpoint: ['https://active']}, dataSources: [one]};
+        export default project;`;
+      expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest);
+      expect(() => replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toThrow('dataSources not found');
+    }
+  );
+
+  it.each([
+    '[project] = [other]',
+    '({p: project} = src)',
+    '({project} = src)',
+    '[{p: [project = fallback]}] = src',
+    '({...project} = src)',
+    'foo((project as any) = other)',
+    'const result = foo(project = other)',
+  ])('does not use the previous binding after %s', (statement) => {
+    const manifest = `let project = {network: {endpoint: ['https://unused']}, dataSources: [two]};
+      ${statement};
+      export default project;`;
+    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest);
+    expect(() => extractArrayValueFromTsManifest(manifest, 'dataSources')).toThrow('dataSources not found');
+    expect(() => replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toThrow('dataSources not found');
+  });
+
+  it('ignores reads, unrelated targets and deferred assignments', () => {
+    const manifest = `let project = {network: {endpoint: ['https://active']}, dataSources: [one]};
+      [other] = [project];
+      ({project: other} = src);
+      obj.project = other;
+      foo(project);
+      const later = () => { project = other; };
+      export default project;`;
+    expect(extractArrayValueFromTsManifest(manifest, 'dataSources')).toBe('[one]');
+    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://active']", 'rpc'));
+    expect(replaceArrayValueInTsManifest(manifest, 'dataSources', '[]')).toBe(manifest.replace('[one]', '[]'));
+  });
+
+  it('distinguishes literal computed keys from unknown overrides', () => {
+    const manifest = "export default {network: {endpoint: ['https://rpc']}, dataSources: [one], ['other']: [two]};";
+    expect(replaceTsEndpoint(manifest, 'rpc')).toBe(manifest.replace("['https://rpc']", 'rpc'));
+    expect(extractArrayValueFromTsManifest(manifest, 'dataSources')).toBe('[one]');
+    expect(extractArrayValueFromTsManifest(manifest.replace('other', 'dataSources'), 'dataSources')).toBe('[two]');
+    expect(replaceTsEndpoint(manifest.replace("'other'", 'key'), 'rpc')).toBe(manifest.replace("'other'", 'key'));
+  });
+
   it('Should replace value in tsManifetst', async () => {
     const projectPath = path.join(__dirname, '../../test/ts-manifest', DEFAULT_TS_MANIFEST);
     const m = await fs.promises.readFile(projectPath, 'utf8');

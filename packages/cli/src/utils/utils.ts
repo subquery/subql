@@ -20,8 +20,8 @@ import {MultichainProjectManifest} from '@subql/types-core';
 import axios from 'axios';
 import ejs from 'ejs';
 import * as yaml from 'js-yaml';
-import JSON5 from 'json5';
 import {rimraf} from 'rimraf';
+import ts from 'typescript';
 import {ACCESS_TOKEN_PATH} from '../constants';
 
 export async function delay(sec: number): Promise<void> {
@@ -169,14 +169,167 @@ export function findMatchingIndices(
 
   return pairs;
 }
+
+function unwrapTsValue(value: ts.Expression): ts.Expression {
+  while (
+    ts.isAsExpression(value) ||
+    ts.isTypeAssertionExpression(value) ||
+    ts.isSatisfiesExpression(value) ||
+    ts.isNonNullExpression(value) ||
+    ts.isParenthesizedExpression(value)
+  ) {
+    value = value.expression;
+  }
+  return value;
+}
+
+function writesTsBinding(expression: ts.Expression, name: string): boolean {
+  // In a destructuring target, follow values rather than keys or member names.
+  function targets(value: ts.Expression): boolean {
+    const target = unwrapTsValue(value);
+    if (ts.isIdentifier(target)) return target.text === name;
+    if (ts.isSpreadElement(target)) return targets(target.expression);
+    if (ts.isArrayLiteralExpression(target)) return target.elements.some(targets);
+    if (!ts.isObjectLiteralExpression(target)) return false;
+    return target.properties.some((property) => {
+      if (ts.isShorthandPropertyAssignment(property)) return property.name.text === name;
+      if (ts.isPropertyAssignment(property)) return targets(property.initializer);
+      return ts.isSpreadAssignment(property) && targets(property.expression);
+    });
+  }
+
+  function visit(node: ts.Node): boolean {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node) || ts.isTypeNode(node)) return false;
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && targets(node.left)) {
+      return true;
+    }
+    return !!ts.forEachChild(node, visit);
+  }
+  return visit(expression);
+}
+
+// Resolve local object declarations without executing the manifest.
+function getTsProperty(source: ts.SourceFile, object: ts.Expression, name: string): ts.Expression | undefined {
+  // Aliases capture the binding at their own position, before any later redeclaration.
+  function initializerAt(reference: ts.Identifier): ts.Expression | undefined {
+    let binding: ts.Expression | undefined;
+    for (const statement of source.statements) {
+      if (statement.pos >= reference.pos) break;
+      if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) {
+          if (declaration.end > reference.pos) break;
+          if (!declaration.initializer) continue;
+          if (ts.isIdentifier(declaration.name) && declaration.name.text === reference.text) {
+            binding = declaration.initializer;
+          } else if (binding && writesTsBinding(declaration.initializer, reference.text)) {
+            binding = undefined;
+          }
+        }
+      } else if (
+        binding &&
+        ts.isExpressionStatement(statement) &&
+        writesTsBinding(statement.expression, reference.text)
+      ) {
+        binding = undefined;
+      }
+    }
+    return binding;
+  }
+
+  // An absent key (undefined) allows an earlier property to win. An unknown
+  // spread (null) could override it, so never edit through one.
+  const cache = new Map<ts.Expression, ts.Expression | null | undefined>();
+  function lookup(expression: ts.Expression): ts.Expression | null | undefined {
+    const target = unwrapTsValue(expression);
+    if (cache.has(target)) return cache.get(target);
+    cache.set(target, null); // Stop cyclic aliases and spreads.
+    const value = resolve(target);
+    cache.set(target, value);
+    return value;
+  }
+  function resolve(target: ts.Expression): ts.Expression | null | undefined {
+    if (ts.isIdentifier(target)) {
+      const binding = initializerAt(target);
+      return binding ? lookup(binding) : null;
+    }
+    if (!ts.isObjectLiteralExpression(target)) return null;
+    for (const property of [...target.properties].reverse()) {
+      if (ts.isSpreadAssignment(property)) {
+        const value = lookup(property.expression);
+        if (value !== undefined) return value;
+        continue;
+      }
+      const key = property.name;
+      if (ts.isComputedPropertyName(key)) {
+        const literal = unwrapTsValue(key.expression);
+        if (!ts.isStringLiteralLike(literal) && !ts.isNumericLiteral(literal)) return null;
+        if (literal.text !== name) continue;
+      } else if (key.text !== name) {
+        continue;
+      }
+      if (ts.isPropertyAssignment(property)) return property.initializer;
+      return ts.isShorthandPropertyAssignment(property) ? property.name : null;
+    }
+    return undefined;
+  }
+  return lookup(object) ?? undefined;
+}
+
+function findTsValue(content: string, key: string) {
+  // A standalone data source must parse as an object expression, not a block.
+  const wrap = content.trimStart().startsWith('{');
+  const source = ts.createSourceFile('project.ts', wrap ? `(${content})` : content, ts.ScriptTarget.Latest);
+
+  function visit(node: ts.Node): ts.Expression | undefined {
+    if (ts.isPropertyAssignment(node) && node.name.getText(source) === key) return node.initializer;
+    // Standalone fragments such as "endpoint: '...'" parse as labelled statements.
+    if (ts.isLabeledStatement(node) && node.label.text === key && ts.isExpressionStatement(node.statement)) {
+      return node.statement.expression;
+    }
+    return ts.forEachChild(node, visit);
+  }
+
+  const exported = source.statements.find(ts.isExportAssignment);
+  let field: ts.Expression | undefined;
+  if (exported && key === 'dataSources') {
+    field = getTsProperty(source, exported.expression, key);
+  } else if (exported && key === 'endpoint') {
+    const network = getTsProperty(source, exported.expression, 'network');
+    field = network && getTsProperty(source, network, key);
+  } else {
+    field = visit(source);
+  }
+  if (!field) return undefined;
+  const value = unwrapTsValue(field);
+  const offset = wrap ? 1 : 0;
+  // Init substitutes an expression that cannot retain a literal's `as const`.
+  // ABI imports only replace the array inside any existing type assertion.
+  const range = key === 'endpoint' ? field : value;
+  return {value, start: range.getStart(source) - offset, end: range.end - offset};
+}
+
+function readTsStrings(value: ts.Expression, topics = false): string[] | null {
+  if (ts.isStringLiteralLike(value)) return [value.text];
+  if (!ts.isArrayLiteralExpression(value)) return null;
+  const elements = value.elements.map(unwrapTsValue);
+  if (elements.every(ts.isStringLiteralLike)) return elements.map((element) => element.text);
+  // Only the first topic identifies the event. Later slots can be null wildcards.
+  if (topics && elements.length && ts.isStringLiteralLike(elements[0])) return [elements[0].text];
+  return null;
+}
+
+export function replaceTsEndpoint(content: string, replacement: string): string {
+  const field = findTsValue(content, 'endpoint');
+  if (!field || !readTsStrings(field.value)) return content;
+  return content.slice(0, field.start) + replacement + content.slice(field.end);
+}
+
 export function findArrayIndicesTsManifest(content: string, key: string): [number, number] {
-  const start = content.indexOf(`${key}:`);
-  if (start === -1) throw new Error(`${key} not found`);
-  const pairs = findMatchingIndices(content, '[', ']', start);
-
-  if (pairs.length === 0) throw new Error(`${key} contains unbalanced brackets`);
-
-  return pairs[0];
+  const range = findTsValue(content, key);
+  if (!range) throw new Error(`${key} not found`);
+  if (!ts.isArrayLiteralExpression(range.value) || content[range.end - 1] !== ']')
+    throw new Error(`${key} is not an array`);
+  return [range.start, range.end - 1];
 }
 export function replaceArrayValueInTsManifest(content: string, key: string, newValue: string): string {
   const [startIndex, endIndex] = findArrayIndicesTsManifest(content, key);
@@ -192,21 +345,19 @@ export function extractFromTs(
   patterns: {[key: string]: RegExp | undefined}
 ): {[key: string]: string | string[] | null} {
   const result: {[key: string]: string | string[] | null} = {};
-  // TODO should extract then validate value type ?
-  // check what the following char is after key
   const arrKeys = ['endpoint', 'topics'];
   const nestArr = ['dataSources', 'handlers'];
   for (const key in patterns) {
     if (!nestArr.includes(key)) {
       const regExp = patterns[key];
       assert(regExp, `Pattern for ${key} is not defined`);
-      const match = manifest.match(regExp);
-
-      if (arrKeys.includes(key) && match) {
-        const inputStr = match[1].replace(/`/g, '"');
-        const jsonOutput = JSON5.parse(inputStr);
-        result[key] = Array.isArray(jsonOutput) ? jsonOutput : [jsonOutput];
+      const field = findTsValue(manifest, key);
+      if (!field) {
+        result[key] = null;
+      } else if (arrKeys.includes(key)) {
+        result[key] = readTsStrings(field.value, key === 'topics');
       } else {
+        const match = `${key}:${manifest.slice(field.start, field.end)}`.match(regExp);
         result[key] = match ? match[1] : null;
       }
     } else {
@@ -218,22 +369,14 @@ export function extractFromTs(
 }
 
 export function splitArrayString(arrayStr: string): string[] {
-  // Remove the starting and ending square brackets
-  const content = arrayStr.trim().slice(1, -1).trim();
-  const pairs: [number, number][] = [];
-  let lastEndIndex = 0;
-
-  while (lastEndIndex < content.length) {
-    const newPairs = findMatchingIndices(content, '{', '}', lastEndIndex);
-    if (newPairs.length === 0) break;
-    pairs.push(newPairs[0]);
-    lastEndIndex = newPairs[0][1] + 1;
-  }
-
-  return pairs.map(([start, end]) => {
-    // Extract the string and further process to remove excess whitespace
-    const extracted = content.slice(start, end + 1).trim();
-    return extracted.replace(/\s+/g, ' ');
+  const source = ts.createSourceFile('project.ts', arrayStr, ts.ScriptTarget.Latest);
+  const statement = source.statements[0];
+  if (!statement || !ts.isExpressionStatement(statement) || !ts.isArrayLiteralExpression(statement.expression))
+    return [];
+  return statement.expression.elements.map((element) => {
+    const text = ts.isStringLiteralLike(element) ? element.text : element.getText(source);
+    // Keep line breaks so a line comment cannot swallow the following fields.
+    return text.replace(/[ \t]+/g, ' ');
   });
 }
 
